@@ -1,0 +1,205 @@
+// Runs keyword commands: asks Groq and streams the answer into the page.
+import { buildMessages, normalizeOutput, streamChat } from '../core/ai.js';
+import { gatherContext, paragraphAbove, findCodeAbove, nearbyTextStyle } from '../core/context.js';
+import { createTextBlock, findBlock, insertBlock, updateBlock, removeBlock } from '../core/doc.js';
+
+const FLUSH_MS = 40;
+const DEFAULT_SIZE = 11;
+const ANSWER_GAP = 4;
+
+/** Font, size and colour for new text: the settings, or the text around the cursor when set to auto. */
+export function blockStyle(doc, sectionIndex, index, settings, overrides = {}) {
+  const near = nearbyTextStyle(doc, sectionIndex, index);
+  return {
+    family: settings.fontFamily === 'auto' ? near?.family ?? 'sans' : settings.fontFamily,
+    size: settings.fontSize || near?.size || DEFAULT_SIZE,
+    color: settings.aiColor,
+    ...overrides,
+  };
+}
+
+/**
+ * What /explain and /fix work on. Returns {target, replaceId} or {error}.
+ * /fix rewrites the nearest editable code block above in place; otherwise it reads the
+ * text above (for example code printed in the original PDF) and writes the fix below it.
+ */
+export function resolveTarget(doc, command, sectionIndex, index) {
+  const { name } = command;
+  if (name === 'fix') {
+    const code = findCodeAbove(doc, sectionIndex, index);
+    if (code) return { target: code.text, replaceId: code.id };
+  }
+  if (name !== 'fix' && name !== 'explain') return { target: '', replaceId: null };
+  const target = paragraphAbove(doc, sectionIndex, index);
+  if (!target) return { error: `There is no text above to ${name}. Put /${name} right below it.` };
+  return { target, replaceId: null };
+}
+
+function titleOf(doc) {
+  return doc.meta?.title ?? '';
+}
+
+const STOPPED_EARLY = 'The AI stopped before writing anything.';
+
+/** True while a block is an answer that is still being written. */
+function isStreaming(doc, blockId) {
+  return findBlock(doc, blockId)?.block.ai?.status === 'streaming';
+}
+
+function settled(block) {
+  if (block.text) return { ai: { status: 'done', previous: undefined } };
+  if (block.ai.previous !== undefined) return { text: block.ai.previous, ai: { status: 'done', previous: undefined } };
+  return { ai: { status: 'error', error: STOPPED_EARLY } };
+}
+
+/**
+ * Finishes answers marked "streaming" that nothing is writing any more, for example
+ * after undo or redo. A rewrite that never got any text gets its old text back.
+ */
+export function settleAnswers(doc, isRunning) {
+  let next = doc;
+  for (const section of doc?.sections ?? []) {
+    for (const block of section.blocks) {
+      if (block.ai?.status === 'streaming' && !isRunning(block.id)) next = updateBlock(next, block.id, settled(block));
+    }
+  }
+  return next;
+}
+
+/**
+ * @param {{store: object, getSettings: () => object, onChange?: () => void, fetchImpl?: Function}} deps
+ */
+export function createAiRunner({ store, getSettings, onChange = () => {}, fetchImpl }) {
+  const running = new Map(); // blockId -> AbortController
+
+  /** Writes into an answer only while it is still being written: undo or delete win. */
+  function patch(blockId, changes) {
+    if (!isStreaming(store.doc, blockId)) return false;
+    store.set(updateBlock(store.doc, blockId, changes), { history: false });
+    return true;
+  }
+
+  function check(doc, command, sectionIndex, index) {
+    const result = resolveTarget(doc, command, sectionIndex, index);
+    if (result.replaceId && running.has(result.replaceId)) {
+      return { error: 'The AI is still writing that code. Wait for it to finish.' };
+    }
+    return result;
+  }
+
+  function insertBlocks(doc, command, position, ai, settings) {
+    const { sectionIndex, index, gapBefore } = position;
+    const section = doc.sections[sectionIndex];
+    const style = blockStyle(doc, sectionIndex, index, settings, { gapBefore });
+    if (command.name !== 'q') {
+      const block = createTextBlock(section, { source: 'ai', style, ai });
+      return { doc: insertBlock(doc, sectionIndex, index, block), blockId: block.id };
+    }
+    const question = createTextBlock(section, { text: command.prompt, source: 'user', style: { ...style, bold: true } });
+    const answer = createTextBlock(section, { source: 'ai', style: { ...style, gapBefore: ANSWER_GAP }, ai });
+    const withQuestion = insertBlock(doc, sectionIndex, index, question);
+    return { doc: insertBlock(withQuestion, sectionIndex, index + 1, answer), blockId: answer.id };
+  }
+
+  function finish(blockId, text, failure) {
+    if (!isStreaming(store.doc, blockId)) return; // deleted or undone while the AI was writing
+    const { previous } = findBlock(store.doc, blockId).block.ai;
+    const stopped = failure?.name === 'AbortError';
+    const error = failure && !stopped ? failure.message || 'The AI request failed.' : undefined;
+    const status = error ? 'error' : 'done';
+    if (!text && previous !== undefined) {
+      patch(blockId, { text: previous, ai: { status, error, previous: undefined } }); // put the old text back
+    } else if (!text && stopped) {
+      store.set(removeBlock(store.doc, blockId), { history: false });
+    } else if (!text && !error) {
+      patch(blockId, { ai: { status: 'error', error: 'The AI sent back an empty answer. Try again.', previous: undefined } });
+    } else {
+      patch(blockId, { text, ai: { status, error, previous: undefined } });
+    }
+  }
+
+  async function stream(blockId, request) {
+    const controller = new AbortController();
+    running.set(blockId, controller);
+    onChange();
+    const { apiKey, model } = getSettings();
+    let text = '';
+    let timer = null;
+    let failure = null;
+    const flush = () => {
+      timer = null;
+      if (!patch(blockId, { text: normalizeOutput(request.command, text) })) controller.abort();
+    };
+    try {
+      const messages = buildMessages(request);
+      for await (const piece of streamChat({ apiKey, model, messages, signal: controller.signal, fetchImpl })) {
+        text += piece;
+        timer ??= setTimeout(flush, FLUSH_MS);
+      }
+    } catch (error) {
+      failure = error;
+    }
+    clearTimeout(timer);
+    try {
+      finish(blockId, normalizeOutput(request.command, text), failure);
+    } finally {
+      running.delete(blockId);
+      onChange();
+    }
+  }
+
+  /**
+   * Starts a command. `doc` is the document to start from (with the command line already
+   * removed) and `base` the document an undo goes back to.
+   * @returns {{blockId?: string, error?: string}}
+   */
+  function start({ command, doc, base = null, sectionIndex, index, gapBefore = 8 }) {
+    const settings = getSettings();
+    const { target, replaceId, error } = check(doc, command, sectionIndex, index);
+    if (error) return { error };
+    const context = gatherContext(doc, sectionIndex, index);
+    const ai = { command: command.name, prompt: command.prompt, target, status: 'streaming', model: settings.model };
+    let next;
+    let blockId;
+    if (replaceId) {
+      const old = findBlock(doc, replaceId).block;
+      next = updateBlock(doc, replaceId, { text: '', source: 'ai', ai: { ...ai, error: undefined, previous: old.text } });
+      blockId = replaceId;
+    } else {
+      ({ doc: next, blockId } = insertBlocks(doc, command, { sectionIndex, index, gapBefore }, ai, settings));
+    }
+    store.set(next, { history: true, base });
+    stream(blockId, { command: command.name, prompt: command.prompt, target, ...context, title: titleOf(doc) });
+    return { blockId };
+  }
+
+  /** Asks again for an AI block; if that fails, the current text comes back. */
+  function regenerate(blockId) {
+    if (running.has(blockId)) return null;
+    const found = findBlock(store.doc, blockId);
+    const ai = found?.block.ai;
+    if (!ai?.command) return null;
+    const { model } = getSettings();
+    const previous = found.block.text || undefined;
+    store.set(updateBlock(store.doc, blockId, { text: '', ai: { status: 'streaming', error: undefined, model, previous } }));
+    const context = gatherContext(store.doc, found.sectionIndex, found.blockIndex);
+    stream(blockId, { command: ai.command, prompt: ai.prompt, target: ai.target, ...context, title: titleOf(store.doc) });
+    return blockId;
+  }
+
+  return {
+    start,
+    regenerate,
+    /** Error text when the command can't run at that position, else null. */
+    check: (doc, command, sectionIndex, index) => check(doc, command, sectionIndex, index).error ?? null,
+    stop: (blockId) => running.get(blockId)?.abort(),
+    stopAll: () => running.forEach((controller) => controller.abort()),
+    /** Stops answers whose block was undone, deleted or replaced. */
+    stopOrphans: () => running.forEach((controller, blockId) => {
+      if (!isStreaming(store.doc, blockId)) controller.abort();
+    }),
+    isRunning: (blockId) => running.has(blockId),
+    runningIds: () => [...running.keys()],
+    count: () => running.size,
+  };
+}

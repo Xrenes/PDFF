@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDFF</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="../lib/jszip.min.js" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="../icons/icon48.png" alt="" width="26" height="26">
+      <span class="brand-name">PDFF</span>
+    </div>
+    <nav class="group" aria-label="File">
+      <button type="button" id="btn-open" title="Open a PDF or .pdff (Ctrl+O)">Open</button>
+      <button type="button" id="btn-new" title="Start with a blank page">New</button>
+      <button type="button" id="btn-save" class="primary" title="Save as .pdff (Ctrl+S)" disabled>Save</button>
+      <button type="button" id="btn-export" title="Export a normal PDF" disabled>Export PDF</button>
+    </nav>
+    <div class="group" role="group" aria-label="Undo and redo">
+      <button type="button" id="btn-undo" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>&#8630;</button>
+      <button type="button" id="btn-redo" class="icon" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>&#8631;</button>
+    </div>
+    <div class="group zoom" role="group" aria-label="Zoom">
+      <button type="button" id="btn-zoom-out" class="icon" title="Zoom out (Ctrl+-)" aria-label="Zoom out">&minus;</button>
+      <output id="zoom-label" aria-label="Zoom level">100%</output>
+      <button type="button" id="btn-zoom-in" class="icon" title="Zoom in (Ctrl+=)" aria-label="Zoom in">+</button>
+    </div>
+    <div class="doc-info">
+      <span id="doc-title" class="doc-title"></span>
+      <span id="status" class="status" role="status" aria-live="polite"></span>
+    </div>
+    <button type="button" id="btn-settings" class="icon settings" title="Settings: Groq key and AI text style" aria-label="Settings">&#9881;</button>
+  </header>
+
+  <div id="key-banner" class="key-banner" hidden>
+    <span>Add your free Groq API key to use the AI keywords.</span>
+    <button type="button" id="banner-settings">Open settings</button>
+  </div>
+
+  <main id="viewport" class="viewport">
+    <section id="welcome" class="welcome" aria-labelledby="welcome-title">
+      <div class="welcome-card">
+        <p class="eyebrow">PDF, but editable</p>
+        <h1 id="welcome-title">Write straight into any PDF.</h1>
+        <p class="lede">
+          Open a PDF and PDFF turns it into an editable <strong>.pdff</strong> file that looks exactly the same.
+          Click any spot on a page, type a keyword, and the AI writes there&nbsp;&mdash; pushing everything below it
+          down, onto a new page when one fills up.
+        </p>
+        <div class="welcome-actions">
+          <button type="button" id="welcome-open" class="primary big">Open a PDF or .pdff</button>
+          <button type="button" id="welcome-new" class="big">Start with a blank page</button>
+        </div>
+        <p class="drop-note">or drop a file anywhere in this window</p>
+        <div id="file-help" class="file-help" hidden>
+          <strong>Chrome blocked <span id="file-help-name">the file</span>.</strong>
+          To open .pdff files straight from your computer, go to <code>chrome://extensions</code>, open
+          <em>Details</em> for PDFF and turn on <em>Allow access to file URLs</em>, then reload this tab.
+          Or click <em>Open</em> and pick the file.
+        </div>
+      </div>
+      <aside class="keywords" aria-labelledby="keywords-title">
+        <h2 id="keywords-title">Keywords</h2>
+        <p>Click on a page, type one of these, press <kbd>Enter</kbd>.</p>
+        <dl>
+          <div><dt>/ai <var>request</var></dt><dd>writes anything you ask for</dd></div>
+          <div><dt>/code <var>task</var></dt><dd>a complete program (C unless you say otherwise)</dd></div>
+          <div><dt>/q <var>question</var></dt><dd>your question in bold, then the answer</dd></div>
+          <div><dt>/explain</dt><dd>explains the text right above</dd></div>
+          <div><dt>/fix</dt><dd>fixes the code right above</dd></div>
+        </dl>
+        <p class="small">No keyword? You are just typing. Double-click a line of the PDF to edit it.</p>
+      </aside>
+    </section>
+    <div id="stage" class="stage" hidden>
+      <div id="pages" class="pages"></div>
+      <div id="overlay" class="overlay"></div>
+    </div>
+  </main>
+
+  <input type="file" id="file-input" accept=".pdf,.pdff,application/pdf" hidden>
+  <div id="busy" class="busy" hidden>
+    <div class="busy-card"><div class="spinner" aria-hidden="true"></div><p id="busy-text"></p></div>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>
