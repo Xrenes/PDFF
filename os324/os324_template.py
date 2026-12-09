@@ -110,6 +110,17 @@ def resolve_path(path, default="a.c"):
     return path
 
 
+def is_allowed(path):
+    """Only plain .c files under the current folder or home, never in hidden or bin folders."""
+    real = os.path.realpath(path)
+    bases = [os.path.realpath(os.getcwd()), os.path.realpath(HOME)]
+    base = next((b for b in bases if real == b or real.startswith(b + os.sep)), None)
+    if base is None or not real.endswith(".c"):
+        return False
+    parts = os.path.relpath(real, base).split(os.sep)
+    return not any(p.startswith(".") or p in ("bin", "sbin") for p in parts)
+
+
 def compile_c(path):
     exe = path[:-2]
     try:
@@ -141,6 +152,9 @@ def main():
     path, code = parse_reply(reply)
     last_path = next((h.get("path") for h in reversed(history) if h.get("path")), None)
     path = resolve_path(path or last_path)
+    if not is_allowed(path):
+        sys.exit("Refusing to write %s: choose a place inside your home or current folder "
+                 "(not a hidden or bin folder)." % path)
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
