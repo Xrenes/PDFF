@@ -49,10 +49,10 @@ def load_key():
     key = getpass("Groq API key (saved to ~/.config/os324/key): ").strip()
     if not key:
         sys.exit("No key given.")
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(KEY_FILE, "w") as f:
+    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(KEY_FILE, flags, 0o600), "w") as f:
         f.write(key)
-    os.chmod(KEY_FILE, 0o600)
     return key
 
 
@@ -113,7 +113,10 @@ def resolve_path(path, default="a.c"):
 def is_allowed(path):
     """Only plain .c files under home or the current folder; no hidden, bin or PATH folders, no symlinks."""
     real = os.path.realpath(path)
-    if not real.endswith(".c") or os.path.islink(path):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.c", os.path.basename(real)) or os.path.islink(path):
+        return False
+    exe = os.path.splitext(real)[0]
+    if os.path.lexists(exe) and not (os.path.isfile(exe) and os.path.isfile(real)):
         return False
     bases = [os.path.realpath(os.getcwd()), os.path.realpath(HOME)]
     if not any(real.startswith(b + os.sep) for b in bases):
@@ -124,7 +127,6 @@ def is_allowed(path):
         if part.startswith(".") or name in ("bin", "sbin"):
             return False
     path_dirs = {os.path.normcase(os.path.realpath(d)) for d in os.environ.get("PATH", "").split(os.pathsep) if d}
-    exe = os.path.splitext(real)[0]
     return os.path.normcase(folder) not in path_dirs and not os.path.islink(exe)
 
 
