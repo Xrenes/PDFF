@@ -1,5 +1,7 @@
 // Groq chat completions (OpenAI-compatible API) with streaming.
 
+import { CSE324_KNOWLEDGE } from './knowledge/cse324.js';
+
 export const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
 export const DEFAULT_MODEL = 'llama-3.3-70b-versatile';
@@ -22,7 +24,7 @@ const BASE_RULES = [
 const COMMAND_RULES = {
   ai: 'Write exactly what the user asks, clearly and concisely.',
   q: 'Answer the question clearly and concisely, as a good student would in an assignment.',
-  code: 'Output only one complete, correct, compilable program in a single ``` fenced block, with brief comments. '
+  code: 'Output only one complete, correct, compilable program in a single ``` fenced block, with no comments in the code. '
     + 'No text outside the fence. If no language is given, infer it from the document; default to C.',
   explain: 'Explain the given text from the document in plain, simple English that a student can follow.',
   fix: 'Fix every bug in the given code and make it complete and compilable. Output the full corrected code '
@@ -36,7 +38,8 @@ const DEFAULT_REQUEST = {
 
 /** Builds the chat messages for one command. */
 export function buildMessages({ command, prompt = '', before = '', after = '', target = '', title = '' }) {
-  const system = `${BASE_RULES} ${COMMAND_RULES[command] ?? COMMAND_RULES.ai}`;
+  let system = `${BASE_RULES} ${COMMAND_RULES[command] ?? COMMAND_RULES.ai}`;
+  if (command === 'code' || command === 'fix') system += `\n\n${CSE324_KNOWLEDGE}`;
   const parts = [];
   if (title) parts.push(`Document title: ${title}`);
   if (before) parts.push(`Document text before the cursor:\n"""\n${before}\n"""`);
