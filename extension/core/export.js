@@ -5,9 +5,14 @@
 // back to images supplied by rasterBand().
 import { embedStandardFonts, baselineOffset } from './metrics.js';
 
-const DRAW_ORDER = { band: 0, codebg: 1, line: 2 };
+const DRAW_ORDER = { band: 0, codebg: 1, mark: 2, line: 3 };
 const CODE_BG = [0.953, 0.957, 0.965];
 const CODE_BORDER = [0.78, 0.81, 0.86];
+// The marks of a changed program, as on screen (style.css): changed lines and taken-out lines.
+const MARK_FILL = [1, 0.945, 0.722];
+const MARK_BAR = [0.961, 0.62, 0.043];
+const MARK_BAR_W = 3;
+const REMOVED = [0.863, 0.149, 0.149];
 const OFFSET_TOLERANCE = 0.01;
 
 function hexToRgb(PDFLib, hex) {
@@ -109,6 +114,16 @@ function drawCodeBackground(PDFLib, page, item) {
   page.drawRectangle({ x: item.x, y, width: 1.5, height: item.h, color: PDFLib.rgb(...CODE_BORDER) });
 }
 
+function drawMark(PDFLib, page, item) {
+  const y = page.getHeight() - item.y - item.h;
+  if (item.change === 'removed') {
+    page.drawRectangle({ x: item.x, y, width: item.w, height: item.h, color: PDFLib.rgb(...REMOVED) });
+    return;
+  }
+  page.drawRectangle({ x: item.x, y, width: item.w, height: item.h, color: PDFLib.rgb(...MARK_FILL) });
+  page.drawRectangle({ x: item.x, y, width: MARK_BAR_W, height: item.h, color: PDFLib.rgb(...MARK_BAR) });
+}
+
 function drawLine(PDFLib, page, item, fonts) {
   if (!item.text) return;
   const font = fonts.get(item.font) ?? fonts.get('sans');
@@ -138,10 +153,11 @@ export async function exportPdf({ PDFLib, doc, pages, originalPdf, rasterBand = 
     const whole = isUntouched(layoutPage);
     for (const group of groupBands(layoutPage.items)) await painter.draw(page, group, whole);
     const rest = layoutPage.items
-      .filter((i) => i.kind === 'codebg' || i.kind === 'line')
+      .filter((i) => i.kind === 'codebg' || i.kind === 'mark' || i.kind === 'line')
       .sort((a, b) => DRAW_ORDER[a.kind] - DRAW_ORDER[b.kind]);
     for (const item of rest) {
       if (item.kind === 'codebg') drawCodeBackground(PDFLib, page, item);
+      else if (item.kind === 'mark') drawMark(PDFLib, page, item);
       else drawLine(PDFLib, page, item, fonts);
     }
   }

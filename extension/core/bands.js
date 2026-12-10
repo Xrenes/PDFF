@@ -16,16 +16,34 @@ function luminance(data, i) {
   return (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
 }
 
-/** Most common brightness on the page (the paper colour). */
-export function backgroundLuminance(data, width, height) {
+/** The commonest brightness among the sampled pixels that `keep` accepts, and how many of them have it. */
+function brightnessMode(data, width, height, keep) {
   const buckets = new Array(64).fill(0);
+  let total = 0;
   for (let y = 0; y < height; y += SAMPLE_STEP) {
     for (let x = 0; x < width; x += SAMPLE_STEP) {
-      buckets[Math.min(63, Math.floor(luminance(data, (y * width + x) * 4) / 4))] += 1;
+      if (keep(x, y)) {
+        buckets[Math.min(63, Math.floor(luminance(data, (y * width + x) * 4) / 4))] += 1;
+        total += 1;
+      }
     }
   }
-  const mode = buckets.indexOf(Math.max(...buckets));
-  return mode * 4 + 2;
+  const top = Math.max(...buckets);
+  return { value: buckets.indexOf(top) * 4 + 2, share: total ? top / total : 0 };
+}
+
+// The outer strips of a page, where the paper shows even when a grey code box fills most of it.
+const MARGIN_FRAC = 0.04;
+// The margins must agree this much on one colour to be trusted as the paper.
+const MARGIN_AGREEMENT = 0.6;
+
+/** The paper colour: the commonest brightness in the page margins, else on the whole page. */
+export function backgroundLuminance(data, width, height) {
+  const edge = Math.max(1, Math.round(Math.min(width, height) * MARGIN_FRAC));
+  const inMargin = (x, y) => x < edge || x >= width - edge || y < edge || y >= height - edge;
+  const margin = brightnessMode(data, width, height, inMargin);
+  if (margin.share >= MARGIN_AGREEMENT) return margin.value;
+  return brightnessMode(data, width, height, () => true).value;
 }
 
 /**
@@ -155,9 +173,10 @@ export function findBands(rows, scale, widthPx, opts = {}) {
 export function markPinned(bands, pageHeight) {
   if (bands.length < 3) return bands;
   const gaps = bands.slice(1).map((b, i) => b.top - bands[i].bottom);
-  // Judge "normal" spacing without the candidate header/footer gaps themselves.
-  const inner = gaps.length > 2 ? gaps.slice(1, -1) : gaps;
-  const median = [...inner].sort((a, b) => a - b)[Math.floor(inner.length / 2)];
+  // Judge "normal" spacing without the candidate header/footer gaps themselves. A page of
+  // header, one big block (say, a code listing filling the page) and footer has no other gaps.
+  const inner = gaps.slice(1, -1);
+  const median = inner.length ? [...inner].sort((a, b) => a - b)[Math.floor(inner.length / 2)] : 0;
   const bigGap = Math.max(14, 2 * median);
   const small = (b) => b.bottom - b.top < pageHeight * 0.06;
   const first = bands[0];

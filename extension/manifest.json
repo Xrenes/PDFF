@@ -3,7 +3,7 @@
   "name": "PDFF - editable PDFs with AI",
   "short_name": "PDFF",
   "version": "1.0.0",
-  "description": "Turn a PDF into an editable .pdff file. Click a spot, type /ai, /code or /q, and the AI writes into the page.",
+  "description": "Open a PDF in a familiar viewer and write into it: press Alt+C on a page, say what the program should do, and the AI writes the C code there.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -11,7 +11,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open PDFF",
+    "default_title": "PDFF: open a PDF",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"

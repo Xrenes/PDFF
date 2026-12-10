@@ -31,9 +31,12 @@ function rasterBand(images, origPage, cropY, h) {
 /**
  * @param {{store: object, PDFLib: object, getMetrics: () => object,
  *   setBusy: (message: string|null) => void, onImagesChanged: () => void,
- *   onError: (message: string) => void}} deps
+ *   onError: (message: string) => void, onProgress?: (page: number, pages: number) => void}} deps
+ *   onProgress: called while a PDF is converted (page n of pages)
  */
-export function createDocuments({ store, PDFLib, getMetrics, setBusy, onImagesChanged, onError }) {
+export function createDocuments({
+  store, PDFLib, getMetrics, setBusy, onImagesChanged, onError, onProgress = () => {},
+}) {
   let state = emptyState();
   let generation = 0; // grows each time a different document is shown
   let requests = 0; // grows with every request to open something; only the newest may finish
@@ -60,7 +63,9 @@ export function createDocuments({ store, PDFLib, getMetrics, setBusy, onImagesCh
     const result = await convertPdf(bytes, {
       title,
       onProgress: (n, total) => {
-        if (!stale()) setBusy(`Converting page ${n} of ${total}…`);
+        if (stale()) return;
+        setBusy(`Converting page ${n} of ${total}…`);
+        onProgress(n, total);
       },
       isCancelled: stale,
     });
@@ -201,6 +206,8 @@ export function createDocuments({ store, PDFLib, getMetrics, setBusy, onImagesCh
     buildPdf,
     packBytes,
     images: () => state.images,
+    /** Resolves once every page image of the open document is drawn (printing needs them). */
+    imagesReady: () => state.imagesReady,
     fileName: () => state.fileName,
   };
 }

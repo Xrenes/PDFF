@@ -1,7 +1,7 @@
 // Unit tests for the editor-page helpers that do not need a browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createStore, HISTORY_LIMIT } from '../../extension/app/store.js';
+import { createStore, sameContent, HISTORY_LIMIT } from '../../extension/app/store.js';
 import { validateSettings, DEFAULT_SETTINGS } from '../../extension/app/settings.js';
 import { fileKind, baseName, nameFromUrl } from '../../extension/app/files.js';
 import { resolveTarget, blockStyle } from '../../extension/app/ai-runner.js';
@@ -60,6 +60,46 @@ test('store: live edits undo as one step, and an untouched edit leaves no step',
   store.set({ v: 3 }, { history: false });
   assert.equal(store.endEdit({ commit: false }), a);
   assert.equal(store.canUndo(), false, 'commit:false leaves no step');
+});
+
+test('store: a text box closed empty leaves no undo step and no unsaved change', () => {
+  const store = createStore();
+  const q = textBlock('q', 'Question 1');
+  const opened = docOf(section([q]));
+  store.load(opened);
+  store.beginEdit();
+  const draft = docOf(section([q, textBlock('d', '')]));
+  store.set(draft, { history: false });
+  const closed = { ...opened, sections: [{ ...opened.sections[0], blocks: [q] }] };
+  store.set(closed, { history: false });
+  assert.equal(store.endEdit(), opened);
+  assert.equal(store.doc, opened, 'the document from before the edit comes back');
+  assert.equal(store.canUndo(), false);
+  assert.equal(store.isDirty(), false);
+
+  store.beginEdit();
+  const typed = docOf(section([q, textBlock('d', 'int main')]));
+  typed.meta = opened.meta;
+  store.set(typed, { history: false });
+  store.endEdit();
+  assert.equal(store.doc, typed);
+  assert.equal(store.canUndo(), true, 'real text is one undo step');
+});
+
+test('sameContent compares blocks by identity, section by section', () => {
+  const a = { id: 'a' };
+  const b = { id: 'b' };
+  const meta = { title: 'x' };
+  const doc = { meta, sections: [{ id: 's1', blocks: [a, b] }] };
+  assert.equal(sameContent(doc, doc), true);
+  assert.equal(sameContent(doc, { meta, sections: [{ id: 's1', blocks: [a, b] }] }), true);
+  assert.equal(sameContent(doc, { meta, sections: [{ id: 's1', blocks: [a, { ...b }] }] }), false, 'a changed block');
+  assert.equal(sameContent(doc, { meta, sections: [{ id: 's1', blocks: [a] }] }), false, 'a removed block');
+  assert.equal(sameContent(doc, { meta, sections: [{ id: 's2', blocks: [a, b] }] }), false, 'another section');
+  assert.equal(sameContent(doc, { meta: { ...meta }, sections: doc.sections }), false, 'changed meta (title, memory)');
+  assert.equal(sameContent(doc, { meta, sections: [...doc.sections, doc.sections[0]] }), false);
+  assert.equal(sameContent({ v: 1 }, { v: 1 }), false, 'not documents');
+  assert.equal(sameContent(null, doc), false);
 });
 
 test('store: an explicit base becomes the undo step; history is capped; markSaved', () => {
@@ -160,6 +200,14 @@ test('toolsFor offers the right actions for each kind of block', () => {
   assert.deepEqual(actions({ type: 'band', text: 'Q1' }), ['convert', 'delete']);
   assert.deepEqual(actions({ type: 'band', text: 'Page 1', pinned: 'footer' }), ['delete']);
   assert.deepEqual(actions({ type: 'band', text: '' }), ['delete']);
+  assert.deepEqual(actions({ type: 'text', text: '```c\nint x;\n```', ai: { command: 'code' } }), ['change', 'regenerate', 'copy', 'edit', 'delete']);
+  assert.deepEqual(actions({ type: 'text', text: 'my code:\n```\nx\n```' }), ['change', 'copy', 'edit', 'delete'], 'typed code too');
+  assert.deepEqual(actions({ type: 'text', text: 'A.\n\n```\nx\n```\n\nB.' }), ['copy', 'edit', 'delete'], 'prose with some code');
+  assert.deepEqual(actions({ type: 'text', text: 'Paging is…', ai: { command: 'explain' } }), ['regenerate', 'edit', 'delete']);
+  assert.deepEqual(actions({ type: 'text', text: '  ', ai: { command: 'fix' } }), ['regenerate', 'edit', 'delete']);
+  const code = (s, x) => ({ s, x, y: 110, size: 8.77, w: s.length * 5.28, family: 'mono', bold: false, italic: false });
+  const listing = { type: 'band', text: 'int x = 1;', items: [code('int', 80), code('x', 101), code('=', 112), code('1;', 122)] };
+  assert.deepEqual(actions(listing), ['change', 'convert', 'delete'], 'a program printed in the PDF can be changed');
 });
 
 test('pageLabel names original and continued pages', () => {

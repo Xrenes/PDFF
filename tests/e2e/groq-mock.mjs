@@ -46,11 +46,21 @@ function sse(text) {
   return `${events.join('')}data: [DONE]\n\n`;
 }
 
+/** A change request: the program sent, counting to 10 and returning 0. */
+function changeAnswer(user) {
+  const program = /Program to change:\n```\n([\s\S]*?)\n```/.exec(user)?.[1] ?? '';
+  const lines = program.replace('i < 5', 'i < 10').split('\n');
+  const end = lines.lastIndexOf('}');
+  if (end !== -1) lines.splice(end, 0, '  return 0;');
+  return `\`\`\`c\n${lines.join('\n')}\n\`\`\``;
+}
+
 function pickAnswer(body) {
   const system = body.messages?.[0]?.content ?? '';
   const user = body.messages?.at(-1)?.content ?? '';
   if (/Request: auth error/.test(user)) return { status: 401 };
   if (/Request: slow/.test(user)) return { delay: SLOW_MS, text: 'too late' };
+  if (/Program to change:/.test(user)) return { text: changeAnswer(user) };
   if (/Code to fix/.test(user)) return { text: FIX_ANSWER };
   if (/Text to explain/.test(user)) return { text: EXPLAIN_ANSWER };
   if (/compilable program/.test(system)) return { text: CODE_ANSWER };

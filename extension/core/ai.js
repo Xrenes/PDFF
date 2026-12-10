@@ -29,25 +29,56 @@ const COMMAND_RULES = {
   explain: 'Explain the given text from the document in plain, simple English that a student can follow.',
   fix: 'Fix every bug in the given code and make it complete and compilable. Output the full corrected code '
     + 'in one ``` fenced block, then one short line saying what you changed.',
+  change: 'You are given a program and a change to make to it, described in words or given as code to put in. '
+    + 'Output the whole updated program in one ``` fenced block, and nothing outside the fence. Change only what '
+    + 'the request needs and keep every other line exactly as it is. Code given in the request goes where it '
+    + 'belongs in the program. The result must compile and be correct.',
 };
+
+// The course notes ask for whole programs without comments; a change keeps the program as it is.
+const CHANGE_OVERRIDE = "For this request these rules come before the course notes above: keep the program's own "
+  + 'comments, spacing and line breaks, and add no new comments. If you are given only part of a program '
+  + '(say, one function), output only that part, changed.';
+
+/** Commands whose answer is a program: they get the course notes, and their answer is code. */
+const WRITES_CODE = new Set(['code', 'fix', 'change']);
 
 const DEFAULT_REQUEST = {
   explain: 'Explain this.',
   fix: 'Fix this code.',
 };
 
-/** Builds the chat messages for one command. */
-export function buildMessages({ command, prompt = '', before = '', after = '', target = '', title = '' }) {
+const MEMORY_RULE = 'The earlier messages are requests made in this document and the programs you wrote for them, '
+  + 'oldest first. A follow-up request (for example "now make it round robin with quantum 4") changes the latest '
+  + 'program it refers to: output the whole updated program.';
+
+function fenced(code) {
+  return code.includes('```') ? code : `\`\`\`\n${code}\n\`\`\``;
+}
+
+/**
+ * Builds the chat messages for one command. `history` holds earlier requests and the
+ * programs written for them in this document (oldest first), sent as earlier turns.
+ */
+export function buildMessages({ command, prompt = '', before = '', after = '', target = '', title = '', history = [] }) {
   let system = `${BASE_RULES} ${COMMAND_RULES[command] ?? COMMAND_RULES.ai}`;
-  if (command === 'code' || command === 'fix') system += `\n\n${CSE324_KNOWLEDGE}`;
+  if (WRITES_CODE.has(command)) system += `\n\n${CSE324_KNOWLEDGE}`;
+  if (command === 'change') system += `\n\n${CHANGE_OVERRIDE}`;
+  if (history.length) system += `\n\n${MEMORY_RULE}`;
   const parts = [];
   if (title) parts.push(`Document title: ${title}`);
   if (before) parts.push(`Document text before the cursor:\n"""\n${before}\n"""`);
   if (after) parts.push(`Document text after the cursor:\n"""\n${after}\n"""`);
-  if (target) parts.push(`${command === 'fix' ? 'Code to fix' : 'Text to explain'}:\n"""\n${target}\n"""`);
+  if (target && command === 'change') parts.push(`Program to change:\n${fenced(target)}`);
+  else if (target) parts.push(`${command === 'fix' ? 'Code to fix' : 'Text to explain'}:\n"""\n${target}\n"""`);
   parts.push(`Request: ${prompt || DEFAULT_REQUEST[command] || 'Continue the document.'}`);
+  const turns = history.flatMap((turn) => [
+    { role: 'user', content: `Request: ${turn.prompt}` },
+    { role: 'assistant', content: fenced(turn.code) },
+  ]);
   return [
     { role: 'system', content: system },
+    ...turns,
     { role: 'user', content: parts.join('\n\n') },
   ];
 }
@@ -55,8 +86,7 @@ export function buildMessages({ command, prompt = '', before = '', after = '', t
 /** Makes sure code-only answers render as code even if the model forgot the fence. */
 export function normalizeOutput(command, text) {
   const trimmed = String(text ?? '').replace(/^\s+/, '');
-  const wantsCode = command === 'code' || command === 'fix';
-  if (wantsCode && trimmed && !trimmed.startsWith('`') && !trimmed.includes('```')) return `\`\`\`\n${trimmed}`;
+  if (WRITES_CODE.has(command) && trimmed && !trimmed.startsWith('`') && !trimmed.includes('```')) return `\`\`\`\n${trimmed}`;
   return trimmed;
 }
 
@@ -68,7 +98,7 @@ export function errorFromResponse(status, body) {
   } catch {
     detail = String(body ?? '').slice(0, 200);
   }
-  if (status === 401 || status === 403) return new AiError('Groq rejected the API key. Open Settings (⚙) and check it.', 'auth');
+  if (status === 401 || status === 403) return new AiError('Groq rejected the API key. Open Settings (⋮ menu) and check it.', 'auth');
   if (status === 429) return new AiError('Groq rate limit reached. Wait a few seconds and try again.', 'rate_limit');
   if (status === 404 || (status === 400 && /model/i.test(detail))) {
     return new AiError(`Model not available: ${detail || 'choose another model in Settings.'}`, 'model');
@@ -129,7 +159,7 @@ async function request(fetchImpl, url, options) {
  * @throws {AiError} with a friendly message; AbortError when stopped
  */
 export async function* streamChat({ apiKey, model, messages, signal, fetchImpl = globalThis.fetch?.bind(globalThis) }) {
-  if (!apiKey) throw new AiError('No Groq API key. Open Settings (⚙) and paste your key.', 'no_key');
+  if (!apiKey) throw new AiError('No Groq API key. Open Settings (⋮ menu) and paste your key.', 'no_key');
   const response = await request(fetchImpl, GROQ_CHAT_URL, {
     method: 'POST',
     signal,

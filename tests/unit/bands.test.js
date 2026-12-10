@@ -78,6 +78,34 @@ test('a light grey box keeps its text lines and its shading in one band', () => 
   assert.ok(bands[0].top <= 20 && bands[0].bottom >= 60, JSON.stringify(bands[0]));
 });
 
+test('the paper colour comes from the margins, even when a grey box fills most of the page', () => {
+  // A white page whose middle is a grey code box (grey is the commonest colour overall)
+  // holding two lines of text. The white around it must stay paper, not shading.
+  const data = image(200, 200, [[20, 20, 179, 179]], 235);
+  const dark = image(200, 200, [[30, 40, 170, 45], [30, 150, 170, 155]], 0);
+  for (let i = 0; i < data.length; i += 4) {
+    if (dark[i] === 0) data.set([0, 0, 0], i);
+  }
+  assert.ok(backgroundLuminance(data, 200, 200) >= 250);
+  const rows = rowStats(data, 200, 200);
+  assert.equal(rows[5].faint, 0);
+  assert.ok(rows[100].faint > 0);
+  assert.deepEqual(findBands(rows, 1, 200).map((b) => [b.top, b.bottom]), [[18.5, 181.5]]);
+});
+
+test('busy margins fall back to the commonest colour on the whole page', () => {
+  // The margins mix three colours evenly; a mid grey fills the rest of the page.
+  const data = image(200, 200, [[0, 0, 199, 199]], 200);
+  for (let y = 0; y < 200; y += 1) {
+    for (let x = 0; x < 200; x += 1) {
+      const at = (y * 200 + x) * 4;
+      if (x < 8 || x >= 192 || y < 8 || y >= 192) data.fill([0, 120, 255][((x + y) >> 2) % 3], at, at + 3);
+    }
+  }
+  const bg = backgroundLuminance(data, 200, 200);
+  assert.ok(bg > 195 && bg < 207, String(bg));
+});
+
 test('findBands ignores specks of noise and blank pages', () => {
   const rows = rowsWithInk(50, [[10, 19]]).map((r, y) => (y === 30 ? { ink: 1, minX: 5, maxX: 5 } : r));
   assert.equal(findBands(rows, 1, 1000).length, 1);
@@ -94,6 +122,13 @@ test('markPinned flags a running header and a page-number footer', () => {
   assert.equal(marked[4].pinned, 'footer');
   assert.equal(marked[1].pinned, undefined);
   assert.equal(bands[0].pinned, undefined);
+});
+
+test('markPinned finds the header and footer around a listing that fills the page', () => {
+  const bands = [{ top: 18, bottom: 34 }, { top: 55, bottom: 784.5 }, { top: 806, bottom: 816.5 }];
+  assert.deepEqual(markPinned(bands, 841.89).map((b) => b.pinned), ['header', undefined, 'footer']);
+  const close = [{ top: 18, bottom: 34 }, { top: 40, bottom: 784.5 }, { top: 790, bottom: 800 }];
+  assert.ok(markPinned(close, 841.89).every((b) => !b.pinned));
 });
 
 test('markPinned leaves dense pages and tiny pages alone', () => {

@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   aiColor: '#000000',
   fontFamily: 'auto', // auto = match the text around the cursor
   fontSize: 0, // 0 = match the text around the cursor
+  openOnStart: true, // open the bundled start document (see start.js) when PDFF starts with nothing else
 });
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -33,6 +34,7 @@ export function validateSettings(raw) {
     aiColor: HEX_COLOR.test(input.aiColor ?? '') ? input.aiColor.toLowerCase() : DEFAULT_SETTINGS.aiColor,
     fontFamily: FONT_CHOICES.includes(input.fontFamily) ? input.fontFamily : DEFAULT_SETTINGS.fontFamily,
     fontSize: cleanSize(input.fontSize),
+    openOnStart: input.openOnStart !== false,
   };
 }
 

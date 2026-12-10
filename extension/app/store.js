@@ -4,6 +4,20 @@
 export const HISTORY_LIMIT = 100;
 
 /**
+ * True when `b` holds exactly the blocks of `a`: the same objects in the same order.
+ * Opening a text box and closing it empty gives such a copy (a new object, nothing new in it).
+ */
+export function sameContent(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a?.sections) || !Array.isArray(b?.sections)) return false;
+  if (a.meta !== b.meta || a.sections.length !== b.sections.length) return false;
+  return a.sections.every((s, i) => {
+    const t = b.sections[i];
+    return s === t || (s.id === t.id && s.blocks.length === t.blocks.length && s.blocks.every((block, j) => block === t.blocks[j]));
+  });
+}
+
+/**
  * @param {{limit?: number, onChange?: (doc: object|null) => void}} [options]
  */
 export function createStore({ limit = HISTORY_LIMIT, onChange = () => {} } = {}) {
@@ -53,11 +67,17 @@ export function createStore({ limit = HISTORY_LIMIT, onChange = () => {} } = {})
       editBase ??= doc;
     },
 
-    /** Ends a run of live edits; with commit they become one undo step. Returns the base. */
+    /**
+     * Ends a run of live edits; with commit they become one undo step. Edits that left
+     * nothing behind (a text box closed empty) bring back the document from before
+     * them, so they leave no undo step and no unsaved changes. Returns the base.
+     */
     endEdit({ commit = true } = {}) {
       const base = editBase;
       editBase = null;
-      if (commit && base && base !== doc) remember(base);
+      if (!commit || !base || base === doc) return base;
+      if (sameContent(base, doc)) show(base);
+      else remember(base);
       return base;
     },
 

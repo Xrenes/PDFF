@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PDFLib from 'pdf-lib';
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createMetrics, sanitizeText, baselineOffset, STANDARD_FONTS } from '../../extension/core/metrics.js';
 import { layoutDocument } from '../../extension/core/layout.js';
 import { exportPdf, groupBands } from '../../extension/core/export.js';
@@ -134,6 +134,24 @@ test('code blocks and colours are drawn', async () => {
   // pdf.js splits monospaced text into words, so check the words.
   const words = items.map((i) => i.s);
   for (const word of ['int', 'main(void)', 'return', '0;']) assert.ok(words.includes(word), word);
+});
+
+/** The fill colours used on the first page of a PDF, as #rrggbb. */
+async function fillColors(bytes) {
+  const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: true, verbosity: 0 });
+  const pdf = await task.promise;
+  const { fnArray, argsArray } = await (await pdf.getPage(1)).getOperatorList();
+  await task.destroy();
+  return fnArray.flatMap((fn, i) => (fn === OPS.setFillRGBColor ? [argsArray[i][0]] : []));
+}
+
+test('the marks of a changed program are drawn: changed lines and where lines were taken out', async () => {
+  const changed = textBlock('c', '```\na();\nB();\nd();\n```', {}, { changedFrom: 'a();\nb();\nc();\nd();' });
+  const bytes = await exportDoc(docOf({ ...sourceSection([changed]), flowTop: 72 }), null);
+  const fills = await fillColors(bytes);
+  for (const color of ['#fff1b8', '#f59e0b', '#dc2626']) assert.ok(fills.includes(color), `${color} in ${fills}`);
+  const plain = await fillColors(await exportDoc(docOf({ ...sourceSection([textBlock('c', '```\na();\n```')]), flowTop: 72 }), null));
+  assert.ok(!plain.includes('#fff1b8'), 'code that was not changed has no marks');
 });
 
 test('rotated source pages use the image fallback', async () => {

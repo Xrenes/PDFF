@@ -62,3 +62,9 @@ export function parseSegments(text, { raw = false } = {}) {
   if (code) segments.push(code);
   return trimGaps(segments);
 }
+
+/** Only the code of a text (what is inside its ``` fences), or the whole text when it has none. */
+export function codeOf(text) {
+  const code = parseSegments(text).filter((s) => s.type === 'code').map((s) => s.lines.join('\n'));
+  return code.length ? code.join('\n\n') : String(text ?? '').trim();
+}

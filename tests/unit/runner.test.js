@@ -6,7 +6,9 @@ import { createStore } from '../../extension/app/store.js';
 import { DEFAULT_SETTINGS } from '../../extension/app/settings.js';
 import { parseCommand } from '../../extension/core/commands.js';
 import { findBlock } from '../../extension/core/doc.js';
-import { textBlock, section, docOf } from './helpers.js';
+import { codeTargetAt } from '../../extension/core/listing.js';
+import { blockChanges } from '../../extension/core/diff.js';
+import { textBlock, band, section, docOf, listingBand } from './helpers.js';
 
 const SETTINGS = Object.freeze({ ...DEFAULT_SETTINGS, apiKey: 'gsk_fake_for_tests' });
 const FLUSHED_MS = 90; // more than the runner's 40 ms flush
@@ -19,7 +21,9 @@ const wait = (ms) => new Promise((resolve) => {
 function fakeGroq() {
   const encoder = new TextEncoder();
   let body = null;
-  const fetchImpl = async (url, { signal }) => {
+  const requests = [];
+  const fetchImpl = async (url, { signal, body: sent }) => {
+    requests.push(JSON.parse(sent));
     const stream = new ReadableStream({
       start(controller) {
         body = controller;
@@ -31,6 +35,7 @@ function fakeGroq() {
   const event = (data) => body.enqueue(encoder.encode(`data: ${data}\n\n`));
   return {
     fetchImpl,
+    requests,
     send: (content) => event(JSON.stringify({ choices: [{ delta: { content } }] })),
     end: () => {
       event('[DONE]');
@@ -39,11 +44,11 @@ function fakeGroq() {
   };
 }
 
-function setup(blocks) {
+function setup(blocks, { now } = {}) {
   const groq = fakeGroq();
   const store = createStore();
   store.load(docOf(section(blocks)));
-  const runner = createAiRunner({ store, getSettings: () => SETTINGS, fetchImpl: groq.fetchImpl });
+  const runner = createAiRunner({ store, getSettings: () => SETTINGS, fetchImpl: groq.fetchImpl, now });
   const block = (id) => findBlock(store.doc, id)?.block;
   return { groq, store, runner, block };
 }
@@ -92,6 +97,117 @@ test('stopOrphans stops answers whose block was undone, right away', async () =>
   await wait(10);
   assert.equal(runner.isRunning('a'), false);
   assert.equal(block('a').text, 'old answer');
+});
+
+const program = (id, prompt, code, at) => textBlock(id, code, {}, {
+  source: 'ai', ai: { command: 'code', prompt, status: 'done', at },
+});
+
+test('a code request remembers the programs written earlier in the document', async () => {
+  let clock = 500;
+  const { groq, store, runner, block } = setup(
+    [textBlock('q', 'Question 1: scheduling'), program('a', 'FCFS for 3 processes', '```c\nfcfs();\n```', 100)],
+    { now: () => clock },
+  );
+  const followUp = { name: 'code', prompt: 'now round robin, quantum 4', ready: true };
+  const { blockId } = runner.start({ command: followUp, doc: store.doc, sectionIndex: 0, index: 2 });
+  await wait(10);
+  assert.equal(block(blockId).ai.at, 500, 'the answer remembers when it was asked');
+  const { messages } = groq.requests.at(-1);
+  assert.deepEqual(messages.map((m) => m.role), ['system', 'user', 'assistant', 'user']);
+  assert.equal(messages[1].content, 'Request: FCFS for 3 processes');
+  assert.equal(messages[2].content, '```c\nfcfs();\n```');
+  assert.match(messages[3].content, /Question 1: scheduling/);
+  assert.doesNotMatch(messages[3].content, /fcfs\(\)/, 'remembered code is not sent again as page text');
+  assert.match(messages[3].content, /Request: now round robin, quantum 4$/);
+  groq.send('```c\nrr();\n```');
+  groq.end();
+  await wait(FLUSHED_MS);
+
+  clock = 900;
+  runner.start({ command: { name: 'code', prompt: 'print the Gantt chart', ready: true }, doc: store.doc, sectionIndex: 0, index: 3 });
+  await wait(10);
+  const second = groq.requests.at(-1).messages;
+  assert.deepEqual(second.slice(1, -1).map((m) => m.content), [
+    'Request: FCFS for 3 processes', '```c\nfcfs();\n```', 'Request: now round robin, quantum 4', '```c\nrr();\n```',
+  ]);
+  runner.stopAll();
+  await wait(10);
+});
+
+test('only code requests use the memory', async () => {
+  const { groq, store, runner } = setup([program('a', 'FCFS', '```c\nx\n```', 1)]);
+  runner.start({ command: parseCommand('/ai what does FCFS mean'), doc: store.doc, sectionIndex: 0, index: 1 });
+  await wait(10);
+  assert.equal(groq.requests.at(-1).messages.length, 2);
+  runner.stopAll();
+  await wait(10);
+});
+
+test('asking again for an answer remembers only what was asked before it', async () => {
+  const { groq, runner, block } = setup([
+    program('a', 'FCFS', 'A', 100), program('b', 'now SJF', 'B', 200), program('c', 'now RR', 'C', 300),
+  ]);
+  assert.equal(runner.regenerate('b'), 'b');
+  await wait(10);
+  const { messages } = groq.requests.at(-1);
+  assert.deepEqual(messages.slice(1, -1).map((m) => m.content), ['Request: FCFS', '```\nA\n```']);
+  assert.match(messages.at(-1).content, /Request: now SJF$/);
+  assert.equal(block('b').ai.at, 200, 'it keeps its place in the conversation');
+  runner.stopAll();
+  await wait(10);
+  assert.equal(block('b').text, 'B', 'stopped before any text: the old program comes back');
+});
+
+const BANKER = ['int n = 3;', 'int main(void)', '{', '    run(n);', '    return 0;', '}'];
+
+test('a change request swaps the printed program for the AI\'s new version, with the changes marked', async () => {
+  const { groq, store, runner, block } = setup([
+    textBlock('title', '2.4 The Program'),
+    textBlock('req', 'the teacher uses 5 processes'),
+    listingBand('l1', BANKER, { gapBefore: 7 }),
+    band('f', 806, 10, 0, { pinned: 'footer' }),
+  ]);
+  const target = codeTargetAt(store.doc, 'l1');
+  const { blockId, error } = runner.change({ doc: store.doc, target, request: 'the teacher uses 5 processes' });
+  assert.equal(error, undefined);
+  assert.deepEqual(store.doc.sections[0].blocks.map((b) => b.id), ['title', 'req', blockId, 'f'], 'in the listing\'s place');
+  assert.deepEqual([block(blockId).changedFrom, block(blockId).style.size, block(blockId).ai.status], [BANKER.join('\n'), 10, 'streaming']);
+  await wait(10);
+  const { messages } = groq.requests.at(-1);
+  assert.equal(messages.length, 2, 'no memory of other programs: the program itself is sent');
+  assert.match(messages[1].content, /Program to change:\n```\nint n = 3;\nint main\(void\)/);
+  assert.match(messages[1].content, /Request: the teacher uses 5 processes$/);
+  groq.send(`\`\`\`c\n${BANKER.join('\n').replace('n = 3', 'n = 5')}\n\`\`\``);
+  groq.end();
+  await wait(FLUSHED_MS);
+  assert.equal(block(blockId).ai.status, 'done');
+  assert.deepEqual([...blockChanges(block(blockId)).lines], [[0, { kind: 'changed', was: 'int n = 3;' }]]);
+  const again = codeTargetAt(store.doc, blockId);
+  assert.deepEqual([again.kind, again.original], ['text', BANKER.join('\n')], 'changing it again still compares with the handout');
+  assert.equal(runner.change({ doc: store.doc, target: again, request: 'x' }).error, undefined);
+  assert.equal(runner.change({ doc: store.doc, target: again, request: 'y' }).error, 'The AI is still writing that code. Wait for it to finish.');
+  runner.stopAll();
+  await wait(10);
+  store.undo();
+  store.undo();
+  assert.deepEqual(store.doc.sections[0].blocks.map((b) => b.id), ['title', 'req', 'l1', 'f'], 'undo brings the printed listing back');
+});
+
+test('a change that fails gives the program back as code, and a code block changes in place', async () => {
+  const answer = textBlock('a', `\`\`\`\n${BANKER.join('\n')}\n\`\`\``, {}, { source: 'ai', ai: { command: 'code', prompt: 'banker', status: 'done', at: 1 } });
+  const { groq, store, runner, block } = setup([answer]);
+  const { blockId } = runner.change({ doc: store.doc, target: codeTargetAt(store.doc, 'a'), request: 'use 5' });
+  assert.equal(blockId, 'a');
+  assert.deepEqual([block('a').text, block('a').changedFrom, block('a').ai.command], ['', BANKER.join('\n'), 'change']);
+  runner.stop('a');
+  await wait(10);
+  assert.deepEqual([block('a').text, block('a').ai.status], [answer.text, 'done'], 'stopped early: the program is back');
+  assert.equal(runner.regenerate('a'), 'a', 'asking again sends the same program');
+  await wait(10);
+  assert.match(groq.requests.at(-1).messages[1].content, /Program to change:\n```\nint n = 3;/);
+  runner.stopAll();
+  await wait(10);
 });
 
 test('settleAnswers finishes answers that nothing is writing any more', () => {

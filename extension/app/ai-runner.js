@@ -1,11 +1,36 @@
-// Runs keyword commands: asks Groq and streams the answer into the page.
+// Runs keyword commands and code requests: asks Groq and streams the answer into the page.
+// Code requests also send the document's memory: the earlier requests and programs.
 import { buildMessages, normalizeOutput, streamChat } from '../core/ai.js';
 import { gatherContext, paragraphAbove, findCodeAbove, nearbyTextStyle } from '../core/context.js';
 import { createTextBlock, findBlock, insertBlock, updateBlock, removeBlock } from '../core/doc.js';
+import { codeHistory } from '../core/memory.js';
+import { replaceListing } from '../core/listing.js';
 
 const FLUSH_MS = 40;
 const DEFAULT_SIZE = 11;
 const ANSWER_GAP = 4;
+const STILL_WRITING = 'The AI is still writing that code. Wait for it to finish.';
+
+function fenced(code) {
+  return `\`\`\`\n${code}\n\`\`\``;
+}
+
+/**
+ * The document with a program (from codeTargetAt) swapped for a new version of it: a code
+ * listing printed in the PDF makes way for one code block, and a code block is rewritten
+ * in place. `changes` is merged into the block: its text, source, ai and so on.
+ * `changedFrom` keeps the original program, so the page can show what changed.
+ * @returns {{doc: object, blockId: string}}
+ */
+export function replaceProgram(doc, target, changes, style) {
+  if (target.kind === 'text') {
+    const [id] = target.ids;
+    return { doc: updateBlock(doc, id, { ...changes, changedFrom: target.original }), blockId: id };
+  }
+  const first = findBlock(doc, target.ids[0]);
+  const block = { ...createTextBlock(doc.sections[first.sectionIndex], { style }), ...changes, changedFrom: target.original };
+  return { doc: replaceListing(doc, target.ids, block), blockId: block.id };
+}
 
 /** Font, size and colour for new text: the settings, or the text around the cursor when set to auto. */
 export function blockStyle(doc, sectionIndex, index, settings, overrides = {}) {
@@ -39,6 +64,13 @@ function titleOf(doc) {
   return doc.meta?.title ?? '';
 }
 
+/** What a request sends besides the command: the memory (code only) and the text around it. */
+function requestContext(doc, command, sectionIndex, index, memory) {
+  const history = command === 'code' ? codeHistory(doc, memory) : [];
+  const skip = new Set(history.map((turn) => turn.id));
+  return { history, ...gatherContext(doc, sectionIndex, index, { skip }), title: titleOf(doc) };
+}
+
 const STOPPED_EARLY = 'The AI stopped before writing anything.';
 
 /** True while a block is an answer that is still being written. */
@@ -67,9 +99,10 @@ export function settleAnswers(doc, isRunning) {
 }
 
 /**
- * @param {{store: object, getSettings: () => object, onChange?: () => void, fetchImpl?: Function}} deps
+ * @param {{store: object, getSettings: () => object, onChange?: () => void, fetchImpl?: Function,
+ *   now?: () => number}} deps
  */
-export function createAiRunner({ store, getSettings, onChange = () => {}, fetchImpl }) {
+export function createAiRunner({ store, getSettings, onChange = () => {}, fetchImpl, now = Date.now }) {
   const running = new Map(); // blockId -> AbortController
 
   /** Writes into an answer only while it is still being written: undo or delete win. */
@@ -81,9 +114,7 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
 
   function check(doc, command, sectionIndex, index) {
     const result = resolveTarget(doc, command, sectionIndex, index);
-    if (result.replaceId && running.has(result.replaceId)) {
-      return { error: 'The AI is still writing that code. Wait for it to finish.' };
-    }
+    if (result.replaceId && running.has(result.replaceId)) return { error: STILL_WRITING };
     return result;
   }
 
@@ -157,8 +188,8 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
     const settings = getSettings();
     const { target, replaceId, error } = check(doc, command, sectionIndex, index);
     if (error) return { error };
-    const context = gatherContext(doc, sectionIndex, index);
-    const ai = { command: command.name, prompt: command.prompt, target, status: 'streaming', model: settings.model };
+    const context = requestContext(doc, command.name, sectionIndex, index, {});
+    const ai = { command: command.name, prompt: command.prompt, target, status: 'streaming', model: settings.model, at: now() };
     let next;
     let blockId;
     if (replaceId) {
@@ -169,11 +200,37 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
       ({ doc: next, blockId } = insertBlocks(doc, command, { sectionIndex, index, gapBefore }, ai, settings));
     }
     store.set(next, { history: true, base });
-    stream(blockId, { command: command.name, prompt: command.prompt, target, ...context, title: titleOf(doc) });
+    stream(blockId, { command: command.name, prompt: command.prompt, target, ...context });
     return { blockId };
   }
 
-  /** Asks again for an AI block; if that fails, the current text comes back. */
+  /**
+   * Has the AI rewrite a program (`target`, from codeTargetAt) as `request` says. The new
+   * version streams in where the program was; if the AI fails, the program comes back as
+   * a code block. `doc` is the document to start from, `base` what an undo goes back to.
+   * @returns {{blockId?: string, error?: string}}
+   */
+  function change({ doc, base = null, target, request, gapBefore = ANSWER_GAP }) {
+    if (target.ids.some((id) => running.has(id))) return { error: STILL_WRITING };
+    const settings = getSettings();
+    const ai = {
+      command: 'change', prompt: request, target: target.code, status: 'streaming', model: settings.model, at: now(),
+      error: undefined, previous: fenced(target.code),
+    };
+    const position = findBlock(doc, target.ids[0]);
+    const style = blockStyle(doc, position.sectionIndex, position.blockIndex, settings, { size: target.size, gapBefore });
+    const { doc: next, blockId } = replaceProgram(doc, target, { text: '', source: 'ai', ai }, style);
+    store.set(next, { history: true, base });
+    const found = findBlock(next, blockId);
+    const context = requestContext(next, 'change', found.sectionIndex, found.blockIndex, {});
+    stream(blockId, { command: 'change', prompt: request, target: target.code, ...context });
+    return { blockId };
+  }
+
+  /**
+   * Asks again for an AI block; if that fails, the current text comes back. The answer
+   * keeps its place in the conversation: it remembers only what was asked before it.
+   */
   function regenerate(blockId) {
     if (running.has(blockId)) return null;
     const found = findBlock(store.doc, blockId);
@@ -182,13 +239,15 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
     const { model } = getSettings();
     const previous = found.block.text || undefined;
     store.set(updateBlock(store.doc, blockId, { text: '', ai: { status: 'streaming', error: undefined, model, previous } }));
-    const context = gatherContext(store.doc, found.sectionIndex, found.blockIndex);
-    stream(blockId, { command: ai.command, prompt: ai.prompt, target: ai.target, ...context, title: titleOf(store.doc) });
+    const memory = { exclude: blockId, before: Number(ai.at) || Infinity };
+    const context = requestContext(store.doc, ai.command, found.sectionIndex, found.blockIndex, memory);
+    stream(blockId, { command: ai.command, prompt: ai.prompt, target: ai.target, ...context });
     return blockId;
   }
 
   return {
     start,
+    change,
     regenerate,
     /** Error text when the command can't run at that position, else null. */
     check: (doc, command, sectionIndex, index) => check(doc, command, sectionIndex, index).error ?? null,

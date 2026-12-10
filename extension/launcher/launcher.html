@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDFF</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="launcher.css">
+  <script type="module" src="launcher.js"></script>
+</head>
+<body>
+  <main class="launcher">
+    <header class="head">
+      <img src="../icons/icon48.png" alt="" width="36" height="36">
+      <div>
+        <h1>PDFF</h1>
+        <p>Open a PDF, then press <kbd>Alt</kbd>+<kbd>C</kbd> on a page to write code into it.</p>
+      </div>
+    </header>
+
+    <form id="launch-form" novalidate>
+      <label for="api-key">Groq API key</label>
+      <div class="row">
+        <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…">
+        <button type="button" id="toggle-key" class="icon" aria-pressed="false" aria-label="Show the key" title="Show the key">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <p class="help">
+        Kept in this browser only. A free key:
+        <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a>
+      </p>
+
+      <label for="pdf-path">PDF file</label>
+      <div class="row">
+        <input id="pdf-path" autocomplete="off" spellcheck="false" placeholder="C:\Users\you\Downloads\lab.pdf">
+        <button type="button" id="browse" class="secondary">Browse…</button>
+      </div>
+      <input type="file" id="file-input" accept=".pdf,.pdff,application/pdf" hidden>
+      <p id="path-help" class="help">Nothing is uploaded: PDFF reads the file on this computer.</p>
+      <div id="access-help" class="notice" hidden>
+        Opening a typed path needs <strong>Allow access to file URLs</strong> for PDFF.
+        <button type="button" id="open-extensions" class="link">Turn it on</button>
+        (then come back), or use <em>Browse…</em>
+      </div>
+
+      <label for="font-family">Text format</label>
+      <div class="row two">
+        <select id="font-family">
+          <option value="auto">Auto: match the PDF</option>
+          <option value="sans">Sans (Arial)</option>
+          <option value="serif">Serif (Times)</option>
+          <option value="mono">Monospace (Courier)</option>
+        </select>
+        <select id="font-size" aria-label="Text size">
+          <option value="0">Auto size</option>
+          <option value="9">9 pt</option>
+          <option value="10">10 pt</option>
+          <option value="11">11 pt</option>
+          <option value="12">12 pt</option>
+          <option value="14">14 pt</option>
+        </select>
+      </div>
+
+      <div id="progress" class="progress" hidden><span id="progress-bar"></span></div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+
+      <footer class="actions">
+        <span class="links">
+          <button type="button" id="more-settings" class="link">More settings</button>
+          <span aria-hidden="true">·</span>
+          <button type="button" id="open-editor" class="link">Open the editor</button>
+        </span>
+        <button type="submit" id="done" class="primary">Done</button>
+      </footer>
+    </form>
+  </main>
+</body>
+</html>

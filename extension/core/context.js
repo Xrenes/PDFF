@@ -16,10 +16,11 @@ function flatten(doc) {
 
 /**
  * Text before and after an insertion point (section index + block index).
+ * `skip` holds ids of blocks to leave out (programs the AI already has in its memory).
  * @returns {{before: string, after: string}}
  */
-export function gatherContext(doc, sectionIndex, index, { before = 2500, after = 800 } = {}) {
-  const all = flatten(doc);
+export function gatherContext(doc, sectionIndex, index, { before = 2500, after = 800, skip = null } = {}) {
+  const all = flatten(doc).filter((e) => !skip?.has(e.block.id));
   const cut = all.findIndex((e) => e.si > sectionIndex || (e.si === sectionIndex && e.bi >= index));
   const split = cut === -1 ? all.length : cut;
   const beforeText = all.slice(0, split).map((e) => textOf(e.block)).filter(Boolean).join('\n');
@@ -57,7 +58,7 @@ export function findCodeAbove(doc, sectionIndex, index) {
     const block = blocks[i];
     if (block.pinned || !textOf(block)) continue;
     const isCode = block.type === 'text'
-      && (block.text.includes('```') || ['code', 'fix'].includes(block.ai?.command));
+      && (block.text.includes('```') || ['code', 'fix', 'change'].includes(block.ai?.command));
     return isCode ? block : null;
   }
   return null;

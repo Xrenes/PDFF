@@ -46,8 +46,20 @@ test('buildMessages for /fix and /explain includes the target text', () => {
   assert.match(plain.content, /Request: Continue the document\./);
 });
 
+test('buildMessages for a change sends the program and keeps its comments, over the course notes', () => {
+  const [system, user] = buildMessages({ command: 'change', prompt: 'use 5 processes', target: 'int n = 3; /* processes */' });
+  assert.match(system.content, /whole updated program in one ``` fenced block/);
+  assert.match(system.content, /COURSE: CSE 324/, 'the course notes, for how the course writes its programs');
+  assert.ok(system.content.indexOf("keep the program's own comments") > system.content.indexOf('COURSE: CSE 324'), 'and the override after them');
+  assert.match(user.content, /Program to change:\n```\nint n = 3; \/\* processes \*\/\n```/);
+  assert.match(user.content, /Request: use 5 processes$/);
+  const [plain] = buildMessages({ command: 'code', prompt: 'x' });
+  assert.doesNotMatch(plain.content, /program's own comments/);
+});
+
 test('normalizeOutput wraps bare code for code commands only', () => {
   assert.equal(normalizeOutput('code', '\n#include <stdio.h>'), '```\n#include <stdio.h>');
+  assert.equal(normalizeOutput('change', 'int x;'), '```\nint x;');
   assert.equal(normalizeOutput('code', '```c\nx'), '```c\nx');
   assert.equal(normalizeOutput('code', '``'), '``');
   assert.equal(normalizeOutput('fix', 'note\n```c\nx```'), 'note\n```c\nx```');
