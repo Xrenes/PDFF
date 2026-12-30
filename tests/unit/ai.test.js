@@ -160,3 +160,12 @@ test('fetchModels lists the active models, sorted', async () => {
   const denied = async () => new Response('{}', { status: 401 });
   await assert.rejects(fetchModels('k', denied), (e) => e.code === 'auth');
 });
+
+test('pickModel switches to a preferred chat model the key can use', async () => {
+  const { pickModel } = await import('../../extension/core/ai.js');
+  assert.equal(pickModel(['whisper-large-v3', 'qwen/qwen3-32b', 'openai/gpt-oss-120b'], 'llama-3.3-70b-versatile'), 'openai/gpt-oss-120b');
+  assert.equal(pickModel(['whisper-large-v3', 'some/new-model'], 'gone'), 'some/new-model', 'any chat model when none is preferred');
+  assert.equal(pickModel(['openai/gpt-oss-120b'], 'openai/gpt-oss-120b'), null, 'never the missing one again');
+  assert.equal(pickModel(['llama-guard-4-12b'], 'x'), null);
+  assert.equal(pickModel(undefined), null);
+});

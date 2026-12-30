@@ -128,7 +128,7 @@ test('validateSettings keeps good values and replaces bad ones', () => {
   assert.deepEqual(validateSettings(null), { ...DEFAULT_SETTINGS });
   assert.deepEqual(
     validateSettings({ apiKey: '  gsk_x  ', model: ' m ', aiColor: '#1D3F91', fontFamily: 'serif', fontSize: '12.3', extra: 1 }),
-    { apiKey: 'gsk_x', model: 'm', aiColor: '#1d3f91', fontFamily: 'serif', fontSize: 12.5 },
+    { apiKey: 'gsk_x', model: 'm', aiColor: '#1d3f91', fontFamily: 'serif', fontSize: 12.5, openOnStart: DEFAULT_SETTINGS.openOnStart },
   );
   assert.deepEqual(
     validateSettings({ apiKey: 5, model: '', aiColor: 'blue', fontFamily: 'comic', fontSize: 99 }),

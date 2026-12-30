@@ -232,3 +232,30 @@ test('settleAnswers finishes answers that nothing is writing any more', () => {
   assert.equal(doc.sections[0].blocks[0].ai.status, 'streaming', 'the original document is unchanged');
   assert.equal(settleAnswers(settled, isRunning), settled, 'nothing to settle returns the same document');
 });
+
+test('a model Groq no longer offers is swapped for one the key can use, and the request is sent again', async () => {
+  const sent = [];
+  const encoder = new TextEncoder();
+  const fetchImpl = async (url, { body }) => {
+    const { model } = JSON.parse(body);
+    sent.push(model);
+    if (model === 'old-model') return new Response('{"error":{"message":"The model `old-model` does not exist"}}', { status: 404 });
+    return new Response(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello' } }] })}\n\ndata: [DONE]\n\n`), { status: 200 });
+  };
+  const store = createStore();
+  store.load(docOf(section([textBlock('q', 'Q')])));
+  const asked = [];
+  const runner = createAiRunner({
+    store, fetchImpl, getSettings: () => ({ ...SETTINGS, model: 'old-model' }),
+    onModelMissing: async (missing) => { asked.push(missing); return 'new-model'; },
+  });
+  const { blockId } = runner.start({ command: parseCommand('/ai hi'), doc: store.doc, sectionIndex: 0, index: 1 });
+  await wait(FLUSHED_MS);
+  const answer = findBlock(store.doc, blockId).block;
+  assert.deepEqual([sent, asked, answer.text, answer.ai.model, answer.ai.status], [['old-model', 'new-model'], ['old-model'], 'Hello', 'new-model', 'done']);
+
+  const none = createAiRunner({ store, fetchImpl, getSettings: () => ({ ...SETTINGS, model: 'old-model' }) });
+  const { blockId: failed } = none.start({ command: parseCommand('/ai hi'), doc: store.doc, sectionIndex: 0, index: 1 });
+  await wait(FLUSHED_MS);
+  assert.match(findBlock(store.doc, failed).block.ai.error, /Model not available/, 'no other model: the error shows');
+});

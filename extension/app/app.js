@@ -17,7 +17,8 @@ import { createThumbnails } from './thumbs.js';
 import { createEditor } from './editor.js';
 import { createAiRunner, blockStyle, settleAnswers, replaceProgram } from './ai-runner.js';
 import { createDocuments, FileAccessError } from './documents.js';
-import { loadSettings, watchSettings, DEFAULT_SETTINGS } from './settings.js';
+import { loadSettings, saveSettings, watchSettings, DEFAULT_SETTINGS } from './settings.js';
+import { fetchModels, pickModel } from '../core/ai.js';
 import { fileKind, pickFile } from './files.js';
 import { takeFile } from './handoff.js';
 import { toast, setBusy, errorMessage } from './ui.js';
@@ -65,9 +66,26 @@ const documents = createDocuments({
   onProgress: (n, total) => report({ type: 'pdff-progress', n, total }),
 });
 // An answer starting or ending changes which items show the writing cursor, so redraw.
-const runner = createAiRunner({ store, getSettings: () => settings, onChange: () => render() });
+const runner = createAiRunner({ store, getSettings: () => settings, onChange: () => render(), onModelMissing });
 const tracker = createPageTracker({ viewport: $('viewport'), pagesEl: $('pages'), onChange: () => updatePageField() });
 const editor = createEditor({ stage: $('stage'), pagesEl: $('pages'), overlay: $('overlay'), app: editorApi() });
+
+/**
+ * The chosen model is not available to the key (Groq retired it, or the account can't use it):
+ * pick one it can use, save it as the new choice, and say so. Null when there is none.
+ */
+async function onModelMissing(missing) {
+  const next = pickModel(await fetchModels(settings.apiKey), missing);
+  if (!next) return null;
+  settings = { ...settings, model: next };
+  try {
+    settings = await saveSettings(settings);
+  } catch {
+    // outside the extension (tests): used for this session only
+  }
+  toast(`The model ${missing} is not available, so PDFF switched to ${next}. You can change it in Settings.`);
+  return next;
+}
 
 /** Tells the launcher window that opened this tab (if any) how opening its file goes. */
 function report(message) {

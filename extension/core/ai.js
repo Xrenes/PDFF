@@ -4,7 +4,24 @@ import { CSE324_KNOWLEDGE } from './knowledge/cse324.js';
 
 export const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
-export const DEFAULT_MODEL = 'llama-3.3-70b-versatile';
+export const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+
+// Models to switch to when the chosen one is gone (Groq retires models), best first.
+export const PREFERRED_MODELS = Object.freeze([
+  'openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b',
+  'openai/gpt-oss-20b', 'llama-3.1-8b-instant',
+]);
+// Not for chat: speech, moderation and guard models.
+const NOT_CHAT = /whisper|tts|guard|playai|orpheus|distil|prompt-guard|safeguard|compound/i;
+
+/**
+ * A model to use instead of `current` from the models a key can use: the first
+ * preferred one available, else any chat model. Null when there is none.
+ */
+export function pickModel(available, current = '') {
+  const chat = (available ?? []).filter((id) => id && id !== current && !NOT_CHAT.test(id));
+  return PREFERRED_MODELS.find((id) => chat.includes(id)) ?? chat[0] ?? null;
+}
 
 export class AiError extends Error {
   constructor(message, code = 'ai_error') {

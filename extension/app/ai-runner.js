@@ -102,7 +102,9 @@ export function settleAnswers(doc, isRunning) {
  * @param {{store: object, getSettings: () => object, onChange?: () => void, fetchImpl?: Function,
  *   now?: () => number}} deps
  */
-export function createAiRunner({ store, getSettings, onChange = () => {}, fetchImpl, now = Date.now }) {
+export function createAiRunner({
+  store, getSettings, onChange = () => {}, fetchImpl, now = Date.now, onModelMissing = async () => null,
+}) {
   const running = new Map(); // blockId -> AbortController
 
   /** Writes into an answer only while it is still being written: undo or delete win. */
@@ -153,7 +155,8 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
     const controller = new AbortController();
     running.set(blockId, controller);
     onChange();
-    const { apiKey, model } = getSettings();
+    const { apiKey } = getSettings();
+    let { model } = getSettings();
     let text = '';
     let timer = null;
     let failure = null;
@@ -161,14 +164,23 @@ export function createAiRunner({ store, getSettings, onChange = () => {}, fetchI
       timer = null;
       if (!patch(blockId, { text: normalizeOutput(request.command, text) })) controller.abort();
     };
-    try {
-      const messages = buildMessages(request);
-      for await (const piece of streamChat({ apiKey, model, messages, signal: controller.signal, fetchImpl })) {
-        text += piece;
-        timer ??= setTimeout(flush, FLUSH_MS);
+    const messages = buildMessages(request);
+    // A model Groq no longer offers: switch once to one the key can use, and ask again.
+    for (let tries = 0; tries < 2; tries += 1) {
+      failure = null;
+      try {
+        for await (const piece of streamChat({ apiKey, model, messages, signal: controller.signal, fetchImpl })) {
+          text += piece;
+          timer ??= setTimeout(flush, FLUSH_MS);
+        }
+      } catch (error) {
+        failure = error;
       }
-    } catch (error) {
-      failure = error;
+      if (failure?.code !== 'model' || text || tries > 0 || controller.signal.aborted) break;
+      const next = await onModelMissing(model).catch(() => null);
+      if (!next || next === model) break;
+      model = next;
+      patch(blockId, { ai: { model } });
     }
     clearTimeout(timer);
     try {
